@@ -1,0 +1,121 @@
+name: Playwright Tests (publish report)
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Shard ${{ matrix.shardIndex }} of ${{ matrix.shardTotal }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shardIndex: [1, 2, 3, 4]
+        shardTotal: [4]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Install browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run this shard
+        run: npx playwright test --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}
+
+      - name: Upload blob report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: blob-report-${{ matrix.shardIndex }}
+          path: blob-report/
+          retention-days: 1
+
+  merge-reports:
+    name: Merge reports
+    needs: [test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Download all blob reports
+        uses: actions/download-artifact@v8
+        with:
+          path: all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+
+      - name: Merge into one HTML report
+        run: npx playwright merge-reports --reporter html ./all-blob-reports
+
+      - name: Upload final report
+        uses: actions/upload-artifact@v7
+        with:
+          name: html-report
+          path: playwright-report/
+          retention-days: 14
+
+  publish-report:
+    name: Push report to downloded branch
+    needs: [merge-reports]
+    # Runs even when tests failed. Skipped for pull requests.
+    if: ${{ !cancelled() && needs.merge-reports.result == 'success' && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to push; only this job gets it
+    concurrency:
+      group: publish-report
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download final report
+        uses: actions/download-artifact@v8
+        with:
+          name: html-report
+          path: ${{ runner.temp }}/html-report
+
+      - name: Commit and push the HTML file
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Reuse the branch if it exists, otherwise create it empty
+          if git ls-remote --exit-code --heads origin downloded; then
+            git fetch --depth=1 origin downloded
+            git checkout -B downloded FETCH_HEAD
+          else
+            git checkout --orphan downloded
+            git rm -rf --quiet .
+          fi
+
+          cp "$RUNNER_TEMP/html-report/index.html" index.html
+          git add index.html
+
+          if git diff --cached --quiet; then
+            echo "Report unchanged, nothing to push."
+          else
+            git commit -m "Test report from run ${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})"
+            git push origin downloded
+          fi
