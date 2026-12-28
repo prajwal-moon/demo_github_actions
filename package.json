@@ -1,0 +1,13 @@
+{
+  "name": "playwright-shard-demo",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
+}
